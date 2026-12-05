@@ -347,6 +347,24 @@ gh workflow run pages.yml --repo "$R" --ref main
   histórico para tentar novamente. Rerodar todos os jobs do SHA antigo será
   recusado se o commit de dados já tiver avançado main.
 
+## Falha de coleta
+
+Causa conhecida: `repositorio.dados.gov.br` bloqueia de forma intermitente runners
+hospedados no Azure; uma nova execução costuma cair em outro runner/IP e funcionar.
+
+- **`kind`**: classificação fechada da falha de rede de cada fonte (`http_<código>`,
+  `timeout`, `refused`, `reset`, `dns`, `tls`, `network`, `invalid`), exposta pelo
+  CLI em `--github-output` como `national_kind` e `uf_kind`. Nunca contém texto
+  livre da fonte.
+- **Reexecução automática**: o job `followup` roda sempre ao final. Se o `refresh`
+  falhou ou a publicação não foi `complete` (inclusive só a UF falhando), ele
+  dispara `workflow_dispatch` com `attempt` incrementado, até **3 execuções** por
+  ciclo (original + 2). A concorrência `pages-main` serializa as execuções.
+- **Issue**: na última tentativa com falha, abre-se uma issue `Coleta automática
+  falhou` (label `needs-triage`) ou comenta-se na já aberta; só há uma aberta por
+  vez. O corpo traz apenas os `kind` e o link da execução. Numa publicação
+  `complete`, a issue aberta recebe um comentário e é fechada.
+
 ## Agendamento e pré-requisitos de Pages
 
 Há **uma** entrada: `0 9 28 * *`, `timezone: America/Sao_Paulo`. GitHub suporta a

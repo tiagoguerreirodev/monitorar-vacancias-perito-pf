@@ -2,7 +2,7 @@
   "name": "Refresh and deploy Pages",
   "on": {
     "schedule": [{"cron": "0 9 28 * *", "timezone": "America/Sao_Paulo"}],
-    "workflow_dispatch": {}
+    "workflow_dispatch": {"inputs": {"attempt": {"type": "number", "default": 1, "required": false}}}
   },
   "permissions": {"contents": "read"},
   "concurrency": {"group": "pages-main", "cancel-in-progress": false},
@@ -14,13 +14,18 @@
       "permissions": {"contents": "write"},
       "outputs": {
         "revision": "${{ steps.persist.outputs.revision }}",
+        "national": "${{ steps.collect.outputs.national }}",
+        "uf": "${{ steps.collect.outputs.uf }}",
+        "publication": "${{ steps.collect.outputs.publication }}",
+        "national_kind": "${{ steps.collect.outputs.national_kind }}",
+        "uf_kind": "${{ steps.collect.outputs.uf_kind }}",
         "artifact_name": "pages-${{ github.run_id }}-${{ github.run_attempt }}"
       },
       "steps": [
         {"uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "with": {"ref": "${{ github.sha }}", "persist-credentials": false}},
         {"name": "Install checksum-verified Python", "run": "bash .github/scripts/setup-python.sh"},
         {"name": "Validate before refreshing", "run": "python3 -m unittest discover -v"},
-        {"name": "Refresh and build complete candidate", "env": {"PERITO_RUNTIME_ROOT": "${{ runner.temp }}/perito-uf-runtime"}, "run": "python3 -m perito_dashboard --data-dir data --site-dir site"},
+        {"name": "Refresh and build complete candidate", "id": "collect", "env": {"PERITO_RUNTIME_ROOT": "${{ runner.temp }}/perito-uf-runtime"}, "run": "python3 -m perito_dashboard --data-dir data --site-dir site --github-output \"$GITHUB_OUTPUT\""},
         {
           "name": "Persist accepted aggregates without force pushing",
           "id": "persist",
@@ -58,6 +63,30 @@
           "id": "deployment",
           "uses": "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346",
           "with": {"artifact_name": "${{ needs.refresh.outputs.artifact_name }}"}
+        }
+      ]
+    },
+    "followup": {
+      "if": "${{ always() && github.repository == 'tiagoguerreirodev/monitorar-vacancias-perito-pf' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}",
+      "needs": ["refresh", "deploy"],
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 5,
+      "permissions": {"contents": "read", "actions": "write", "issues": "write"},
+      "steps": [
+        {"uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "with": {"ref": "${{ github.sha }}", "persist-credentials": false}},
+        {
+          "name": "Retry on a fresh runner or report exhausted collection",
+          "env": {
+            "ATTEMPT": "${{ inputs.attempt || 1 }}",
+            "MAX_ATTEMPTS": "3",
+            "REFRESH_RESULT": "${{ needs.refresh.result }}",
+            "PUBLICATION": "${{ needs.refresh.outputs.publication }}",
+            "NATIONAL_KIND": "${{ needs.refresh.outputs.national_kind }}",
+            "UF_KIND": "${{ needs.refresh.outputs.uf_kind }}",
+            "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+            "GH_REPO": "${{ github.repository }}"
+          },
+          "run": "bash .github/scripts/followup.sh"
         }
       ]
     }
