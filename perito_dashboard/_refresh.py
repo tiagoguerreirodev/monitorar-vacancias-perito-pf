@@ -81,7 +81,7 @@ def _failure_kind(exc):
                 if inner != 'invalid':
                     return inner
             return 'network'
-        exc = exc.__cause__ or exc.__context__
+        exc = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
     return 'invalid'
 
 
@@ -110,7 +110,7 @@ def _source_diagnostic(feed, error):
         code, action = 'invalid_export', 'check workbook format, population, period and same-run download evidence'
     else:
         code, action = 'collection_failed', 'check anonymous frontend availability and collector compatibility'
-    if feed != 'national':
+    if feed != 'national' and not isinstance(error, (UFRuntimeError, UFBlocked, UFInvalidExport, UFSourceDenied)):
         kind = _failure_kind(error)
         if kind != 'invalid':
             code += f' (kind={kind})'

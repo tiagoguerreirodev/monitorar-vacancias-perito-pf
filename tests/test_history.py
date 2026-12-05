@@ -19,7 +19,8 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 from perito_dashboard import refresh_and_build
-from perito_dashboard._refresh import _failure_kind
+from perito_dashboard._refresh import _failure_kind, _source_diagnostic
+from perito_dashboard.runtime import UFRuntimeError
 from tests.sources import (
     ARCHIVE_URL, CHECK_TIME, ControlledArchive, OFFICE, SEPTEMBER_URL, ScriptedArchive, TABLE, UnavailableUF,
     TEXT, directory_index, monthly_resource, national_resources, pf_classes, set_cell, variant,
@@ -334,6 +335,20 @@ class HistoryTests(unittest.TestCase):
         for exc, kind in cases:
             with self.subTest(kind=kind):
                 self.assertEqual(_failure_kind(exc), kind)
+
+    def test_uf_diagnostic_tags_kind_only_for_network_failures(self):
+        try:
+            raise UFRuntimeError("setup") from PermissionError("local install path")
+        except UFRuntimeError as setup:
+            self.assertNotIn("kind=", _source_diagnostic("uf", setup))
+        self.assertIn("(kind=timeout)", _source_diagnostic("uf", TimeoutError()))
+        try:
+            try:
+                raise PermissionError("x")
+            except OSError:
+                raise ValueError("y") from None
+        except ValueError as hidden:
+            self.assertEqual(_failure_kind(hidden), "invalid")
 
     def test_concurrent_refresh_is_refused_without_overwriting_the_inflight_run(self):
         self.refresh()
