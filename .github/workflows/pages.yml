@@ -67,7 +67,7 @@
       ]
     },
     "followup": {
-      "if": "${{ always() && github.repository == 'tiagoguerreirodev/monitorar-vacancias-perito-pf' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}",
+      "if": "${{ !cancelled() && github.repository == 'tiagoguerreirodev/monitorar-vacancias-perito-pf' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}",
       "needs": ["refresh", "deploy"],
       "runs-on": "ubuntu-24.04",
       "timeout-minutes": 5,

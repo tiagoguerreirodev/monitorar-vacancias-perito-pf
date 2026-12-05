@@ -18,6 +18,9 @@ kind_or_none() {
   esac
 }
 
+# An operator cancellation is not a collection failure: do nothing.
+[[ "${REFRESH_RESULT:-}" == cancelled ]] && exit 0
+
 failed=false
 if [[ "${REFRESH_RESULT:-}" != success || "${PUBLICATION:-}" != complete ]]; then
   failed=true

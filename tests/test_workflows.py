@@ -92,7 +92,7 @@ class WorkflowTests(unittest.TestCase):
         followup = workflow("pages.yml")["jobs"]["followup"]
         self.assertEqual(followup["needs"], ["refresh", "deploy"])
         self.assertTrue(followup["if"].startswith(
-            "${{ always() && github.repository == 'tiagoguerreirodev/monitorar-vacancias-perito-pf' "
+            "${{ !cancelled() && github.repository == 'tiagoguerreirodev/monitorar-vacancias-perito-pf' "
             "&& github.ref == 'refs/heads/main'"))
         self.assertIn("(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')",
                       followup["if"])
@@ -331,10 +331,6 @@ class GitPersistenceTests(unittest.TestCase):
                          "user.name Test Maintainer\nuser.email test@example.invalid")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FollowupScriptTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -403,3 +399,13 @@ class FollowupScriptTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(calls, [])
         self.assertFalse(self.log.exists())
+
+    def test_followup_does_nothing_when_refresh_was_cancelled(self):
+        result, calls = self.run_followup(REFRESH_RESULT="cancelled", PUBLICATION="", ATTEMPT="3")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [])
+        self.assertFalse(self.log.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
