@@ -356,10 +356,14 @@ hospedados no Azure; uma nova execução costuma cair em outro runner/IP e funci
   `timeout`, `refused`, `reset`, `dns`, `tls`, `network`, `invalid`), exposta pelo
   CLI em `--github-output` como `national_kind` e `uf_kind`. Nunca contém texto
   livre da fonte.
-- **Reexecução automática**: o job `followup` roda sempre ao final. Se o `refresh`
+- **Reexecução automática**: o job `followup` roda ao final (exceto se a execução for cancelada pelo operador). Se o `refresh`
   falhou ou a publicação não foi `complete` (inclusive só a UF falhando), ele
   dispara `workflow_dispatch` com `attempt` incrementado, até **3 execuções** por
   ciclo (original + 2). A concorrência `pages-main` serializa as execuções.
+  Reexecutar apenas os jobs com falha também reexecuta o `followup` (limitado
+  por `attempt`). Uma falha de deploy após refresh completo fecha a issue e não é
+  reexecutada pelo `followup`. Um dispatch manual inicia uma nova cadeia em
+  `attempt=1`.
 - **Issue**: na última tentativa com falha, abre-se uma issue `Coleta automática
   falhou` (label `needs-triage`) ou comenta-se na já aberta; só há uma aberta por
   vez. O corpo traz apenas os `kind` e o link da execução. Numa publicação

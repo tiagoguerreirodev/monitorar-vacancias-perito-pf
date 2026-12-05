@@ -74,7 +74,9 @@ def _failure_kind(exc):
             return 'refused'
         if isinstance(exc, (ConnectionResetError, ConnectionAbortedError)):
             return 'reset'
-        if isinstance(exc, (URLError, OSError)):
+        if isinstance(exc, (PermissionError, FileNotFoundError, IsADirectoryError, NotADirectoryError)):
+            return 'invalid'  # local filesystem error, not a network failure
+        if isinstance(exc, (URLError, ConnectionError, IncompleteRead)) or type(exc) is OSError:
             reason = getattr(exc, 'reason', None)
             if isinstance(reason, BaseException):
                 inner = _failure_kind(reason)
@@ -83,6 +85,16 @@ def _failure_kind(exc):
             return 'network'
         exc = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
     return 'invalid'
+
+
+_UF_CLOSED_ERRORS = (UFRuntimeError, UFBlocked, UFInvalidExport, UFSourceDenied)
+
+
+def _feed_kind(feed, exc):
+    """Kind exported and shown for a feed failure; closed UF error types are always invalid."""
+    if feed != 'national' and isinstance(exc, _UF_CLOSED_ERRORS):
+        return 'invalid'
+    return _failure_kind(exc)
 
 
 class _SourceFailure(ValueError):
@@ -110,8 +122,8 @@ def _source_diagnostic(feed, error):
         code, action = 'invalid_export', 'check workbook format, population, period and same-run download evidence'
     else:
         code, action = 'collection_failed', 'check anonymous frontend availability and collector compatibility'
-    if feed != 'national' and not isinstance(error, (UFRuntimeError, UFBlocked, UFInvalidExport, UFSourceDenied)):
-        kind = _failure_kind(error)
+    if feed != 'national':
+        kind = _feed_kind(feed, error)
         if kind != 'invalid':
             code += f' (kind={kind})'
     return f'{feed}: {code}; {action}; failed feed data/check unchanged (unavailable on first absence)'
@@ -558,7 +570,7 @@ def _refresh_locked(data_dir, site_dir, source, uf_source, clock, report=None):
         documents.update({'history.json': history, 'status.json': status})
     except (ValueError, OSError) as exc:
         outcomes['national'] = 'failed'
-        kinds['national'] = _failure_kind(exc)
+        kinds['national'] = _feed_kind('national', exc)
         errors.append(str(exc))
         diagnostics.append(_source_diagnostic('national', exc))
     try:
@@ -584,7 +596,7 @@ def _refresh_locked(data_dir, site_dir, source, uf_source, clock, report=None):
         if isinstance(exc, _StaleRefresh):
             raise
         outcomes['uf'] = 'blocked' if isinstance(exc, UFBlocked) else 'failed'
-        kinds['uf'] = _failure_kind(exc)
+        kinds['uf'] = _feed_kind('uf', exc)
         errors.append(str(exc))
         diagnostics.append(_source_diagnostic('uf', exc))
     if all(value in ('failed', 'blocked') for value in outcomes.values()):

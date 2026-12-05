@@ -344,7 +344,13 @@ class FollowupScriptTests(unittest.TestCase):
         gh.write_text(
             "#!/bin/bash\n"
             "a=\"$*\"; printf '%s\\n' \"${a//$'\\n'/ }\" >> \"$GH_LOG\"\n"
-            "if [[ \"$1 $2\" == 'issue list' ]]; then printf '%s' \"$FAKE_ISSUE\"; fi\n"
+            "if [[ \"$1 $2\" == 'issue list' ]]; then\n"
+            "  [[ \"$a\" == *'--state open'* && \"$a\" == *'--json number,title'* ]] || exit 9\n"
+            "  [[ \"$a\" == *'.title==\"Coleta automática falhou\"'* ]] || exit 9\n"
+            "  printf '%s\\n' \"$FAKE_ISSUE\" | while IFS='|' read -r n t; do\n"
+            "    [[ \"$t\" == 'Coleta automática falhou' ]] && { printf '%s' \"$n\"; break; }\n"
+            "  done\n"
+            "fi\n"
             "while (( $# )); do if [[ $1 == --body ]]; then printf '%s' \"$2\" > \"$GH_BODY\"; fi; shift; done\n")
         gh.chmod(0o755)
 
@@ -380,14 +386,14 @@ class FollowupScriptTests(unittest.TestCase):
         self.assertIn("https://github.example/o/r/actions/runs/99", body)
 
     def test_followup_comments_existing_issue_instead_of_duplicating(self):
-        result, calls = self.run_followup(issue="12", ATTEMPT="3", PUBLICATION="partial", UF_KIND="timeout")
+        result, calls = self.run_followup(issue="12|Coleta automática falhou", ATTEMPT="3", PUBLICATION="partial", UF_KIND="timeout")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(calls), 1)
         self.assertTrue(calls[0].startswith("issue comment 12"), calls)
         self.assertIn("uf: timeout", self.body.read_text())
 
     def test_followup_closes_issue_after_complete_success(self):
-        result, calls = self.run_followup(issue="12")
+        result, calls = self.run_followup(issue="12|Coleta automática falhou")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(calls), 2)
         self.assertTrue(calls[0].startswith("issue comment 12"), calls)
@@ -400,11 +406,17 @@ class FollowupScriptTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertFalse(self.log.exists())
 
-    def test_followup_does_nothing_when_refresh_was_cancelled(self):
-        result, calls = self.run_followup(REFRESH_RESULT="cancelled", PUBLICATION="", ATTEMPT="3")
+    def test_followup_retries_when_refresh_job_was_cancelled_alone(self):
+        result, calls = self.run_followup(REFRESH_RESULT="cancelled", PUBLICATION="", ATTEMPT="1")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, [])
-        self.assertFalse(self.log.exists())
+        self.assertEqual(calls, ["workflow run pages.yml --ref main -f attempt=2"])
+
+    def test_followup_ignores_open_issue_with_a_different_title(self):
+        result, calls = self.run_followup(issue="7|Coleta automática falhou antes\n8|Outra coisa",
+                                          ATTEMPT="3", PUBLICATION="partial")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0].startswith("issue create --title Coleta automática falhou"), calls)
 
 
 if __name__ == "__main__":

@@ -19,7 +19,8 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 from perito_dashboard import refresh_and_build
-from perito_dashboard._refresh import _failure_kind, _source_diagnostic
+from perito_dashboard._refresh import _failure_kind, _feed_kind, _source_diagnostic
+from perito_dashboard._collector import UFBlocked
 from perito_dashboard.runtime import UFRuntimeError
 from tests.sources import (
     ARCHIVE_URL, CHECK_TIME, ControlledArchive, OFFICE, SEPTEMBER_URL, ScriptedArchive, TABLE, UnavailableUF,
@@ -335,6 +336,31 @@ class HistoryTests(unittest.TestCase):
         for exc, kind in cases:
             with self.subTest(kind=kind):
                 self.assertEqual(_failure_kind(exc), kind)
+
+    def test_failure_kind_separates_network_from_local_errors(self):
+        for exc, kind in [(OSError(), "network"), (URLError("str"), "network"),
+                          (PermissionError(), "invalid"), (FileNotFoundError(), "invalid"),
+                          (IsADirectoryError(), "invalid"), (NotADirectoryError(), "invalid")]:
+            with self.subTest(exc=type(exc).__name__):
+                self.assertEqual(_failure_kind(exc), kind)
+
+    def test_failure_kind_follows_implicit_context(self):
+        try:
+            try:
+                raise TimeoutError()
+            except TimeoutError:
+                raise ValueError("while handling")
+        except ValueError as exc:
+            self.assertEqual(_failure_kind(exc), "timeout")
+
+    def test_feed_kind_is_invalid_for_closed_uf_errors(self):
+        try:
+            raise UFRuntimeError("s") from PermissionError()
+        except UFRuntimeError as exc:
+            self.assertEqual(_feed_kind("uf", exc), "invalid")
+        self.assertEqual(_feed_kind("uf", UFBlocked("b")), "invalid")
+        self.assertEqual(_feed_kind("uf", TimeoutError()), "timeout")
+        self.assertEqual(_feed_kind("national", TimeoutError()), "timeout")
 
     def test_uf_diagnostic_tags_kind_only_for_network_failures(self):
         try:

@@ -18,16 +18,14 @@ kind_or_none() {
   esac
 }
 
-# An operator cancellation is not a collection failure: do nothing.
-[[ "${REFRESH_RESULT:-}" == cancelled ]] && exit 0
-
 failed=false
 if [[ "${REFRESH_RESULT:-}" != success || "${PUBLICATION:-}" != complete ]]; then
   failed=true
 fi
 
 open_issue() {
-  gh issue list --state open --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty'
+  gh issue list --state open --limit 100 --json number,title \
+    --jq 'map(select(.title=="Coleta automática falhou"))[0].number // empty'
 }
 
 run_link="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

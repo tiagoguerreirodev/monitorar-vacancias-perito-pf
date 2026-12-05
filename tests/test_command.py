@@ -109,7 +109,8 @@ with patch('urllib.request.urlopen', side_effect=TimeoutError('controlled archiv
             self.assertEqual(lines[0], 'earlier=kept')
             for line in ('national=failed', 'national_kind=timeout', 'uf=failed', 'publication=none'):
                 self.assertIn(line, lines)
-            self.assertEqual(len([l for l in lines if l.startswith('uf_kind=')]), 1)
+            # UFRuntimeError (runtime setup, from OSError) is a closed UF type: kind is invalid.
+            self.assertEqual([l for l in lines if l.startswith('uf_kind=')], ['uf_kind=invalid'])
             text = out.read_text()
             self.assertNotIn(ARCHIVE_URL, text)
             self.assertNotIn('SECRET', text)
@@ -126,7 +127,7 @@ with patch('urllib.request.urlopen', side_effect=TimeoutError('controlled archiv
             with patch.object(sys, 'argv', argv), patch.object(cli, 'refresh_and_build', wrapped):
                 self.assertEqual(cli.main(), 0)
             lines = out.read_text().splitlines()
-            for line in ('national=updated', 'uf=failed', 'publication=partial', 'national_kind='):
+            for line in ('national=updated', 'uf=failed', 'publication=partial', 'national_kind=', 'uf_kind=invalid'):
                 self.assertIn(line, lines)
 
     def test_github_output_reports_none_for_non_source_failure(self):
