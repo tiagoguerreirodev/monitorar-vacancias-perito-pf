@@ -1,0 +1,22 @@
+{
+  "name": "Diagnose national archive access (temporary, no publication)",
+  "on": {"pull_request": {"branches": ["main"], "paths": [".github/workflows/diagnose-national.yml", ".github/scripts/diagnose-national.py"]}},
+  "permissions": {"contents": "read"},
+  "jobs": {
+    "diagnose": {
+      "if": "${{ github.event.pull_request.head.repo.full_name == github.repository }}",
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 15,
+      "steps": [
+        {"uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "with": {"persist-credentials": false}},
+        {"name": "Runner egress", "run": "curl -sS --max-time 15 https://api.ipify.org; echo; curl -sS --max-time 15 https://ipinfo.io/country || true; echo"},
+        {"name": "DNS", "run": "getent ahosts repositorio.dados.gov.br || echo dns_fail"},
+        {"name": "TLS chain", "run": "echo | timeout 40 openssl s_client -connect repositorio.dados.gov.br:443 -servername repositorio.dados.gov.br 2>&1 | grep -E 's:|i:|Verify return|errno|error' || echo tls_probe_fail"},
+        {"name": "curl probes", "run": "for u in '' '2025/' '2026/' '2025/CargosVagosVacancias_202507.ods' '2026/CargosVagosVacancias_202610.ods'; do for a in 1 2 3; do curl -sS -o /dev/null --max-time 60 -w \"curl $a %{http_code} bytes=%{size_download} dns=%{time_namelookup} connect=%{time_connect} tls=%{time_appconnect} total=%{time_total} $u\\n\" \"https://repositorio.dados.gov.br/segrt/cargos%20vagos%20e%20vacancia/$u\" || echo \"curl $a FAIL $u\"; done; done"},
+        {"name": "System Python probe", "run": "python3 .github/scripts/diagnose-national.py"},
+        {"name": "Install checksum-verified Python (same as Pages)", "run": "bash .github/scripts/setup-python.sh"},
+        {"name": "Pinned Python probe (same as Pages)", "run": "python3 .github/scripts/diagnose-national.py"}
+      ]
+    }
+  }
+}
