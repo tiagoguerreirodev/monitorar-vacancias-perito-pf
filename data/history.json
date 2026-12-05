@@ -25,6 +25,29 @@
       }
     },
     {
+      "reference_month": "2025-07",
+      "authorized": 1195,
+      "distributed": 1195,
+      "occupied": 1114,
+      "vacant": 81,
+      "organization": {
+        "code": 20115,
+        "name": "DEPARTAMENTO DE POLICIA FEDERAL",
+        "abbreviation": "DPF"
+      },
+      "class_codes": [
+        901004,
+        901005,
+        901006,
+        901011
+      ],
+      "source": {
+        "url": "https://repositorio.dados.gov.br/segrt/cargos%20vagos%20e%20vacancia/2025/CargosVagosVacancias_202507.ods",
+        "sha256": "8fb69fa75374fc0c25e8537c32f790f7ac24aafa4da1a1f1035aab65dc912d69",
+        "retrieved_at": "2026-12-05T04:36:59.362277Z"
+      }
+    },
+    {
       "reference_month": "2025-08",
       "authorized": 1195,
       "distributed": 1195,
@@ -344,6 +367,29 @@
         "url": "https://repositorio.dados.gov.br/segrt/cargos%20vagos%20e%20vacancia/2026/CargosVagosVacancias_202609.ods",
         "sha256": "545aa858ae68dd60e5ef7463f548ce3ff3fb5cfdfa5d71978348f5436b1aae89",
         "retrieved_at": "2026-11-13T23:15:56.052978Z"
+      }
+    },
+    {
+      "reference_month": "2026-10",
+      "authorized": 1195,
+      "distributed": 1195,
+      "occupied": 1162,
+      "vacant": 33,
+      "organization": {
+        "code": 20115,
+        "name": "DEPARTAMENTO DE POLICIA FEDERAL",
+        "abbreviation": "DPF"
+      },
+      "class_codes": [
+        901004,
+        901005,
+        901006,
+        901011
+      ],
+      "source": {
+        "url": "https://repositorio.dados.gov.br/segrt/cargos%20vagos%20e%20vacancia/2026/CargosVagosVacancias_202610.ods",
+        "sha256": "085e631680b63e3ad55667f016950aad143b92d6e7cfa5c2fc7e1b0567f1b1c8",
+        "retrieved_at": "2026-12-05T04:36:59.362277Z"
       }
     }
   ]
