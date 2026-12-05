@@ -390,14 +390,15 @@ def _output_lock(target):
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def refresh_and_build(data_dir, site_dir, *, source=None, uf_source=None, clock=None):
+def refresh_and_build(data_dir, site_dir, *, source=None, uf_source=None, clock=None, report=None):
     """Reconcile official responses, save aggregate history, build a static site.
 
     source, uf_source and clock substitute independent external boundaries.
     Supplying a national source never disables the UF collector. Production
     callers normally supply only the two output directories. Returns per-feed
     updated/unchanged/failed/blocked and complete/partial publication outcomes.
-    POSIX advisory locks refuse overlapping writers sharing either output path.
+    If report is a dict it receives 'outcomes' and 'kinds' (feed -> closed failure
+    kind), even when every feed failed. POSIX advisory locks refuse overlapping writers sharing either output path.
     """
     data_dir, site_dir = Path(data_dir).resolve(), Path(site_dir).resolve()
     if data_dir == site_dir or data_dir in site_dir.parents or site_dir in data_dir.parents:
@@ -410,7 +411,7 @@ def refresh_and_build(data_dir, site_dir, *, source=None, uf_source=None, clock=
             stack.enter_context(_output_lock(target))
         return _refresh_locked(data_dir, site_dir,
                                source if source is not None else _OfficialArchive(),
-                               uf_source if uf_source is not None else OfficialUF(), clock)
+                               uf_source if uf_source is not None else OfficialUF(), clock, report)
 
 
 def _output_state(target):
@@ -529,7 +530,7 @@ def _national_candidate(history, source, checked_at):
     return history, {"schema_version": 1, "last_successful_check": checked_at}
 
 
-def _refresh_locked(data_dir, site_dir, source, uf_source, clock):
+def _refresh_locked(data_dir, site_dir, source, uf_source, clock, report=None):
     from copy import deepcopy
     before = (_output_state(data_dir), _output_state(site_dir))
     now = clock() if clock is not None else datetime.now(timezone.utc)
@@ -546,7 +547,9 @@ def _refresh_locked(data_dir, site_dir, source, uf_source, clock):
     if data_dir.exists() and any(p.name not in allowed or not p.is_file() or p.is_symlink() for p in data_dir.iterdir()):
         raise ValueError('Unknown saved data files; nothing published')
     status = json.loads((data_dir / 'status.json').read_text()) if successful_check else None
-    outcomes, errors, diagnostics = {}, [], []
+    outcomes, errors, diagnostics, kinds = {}, [], [], {}
+    if report is not None:
+        report['outcomes'], report['kinds'] = outcomes, kinds
     documents = {}
     try:
         candidate_history, candidate_status = _national_candidate(deepcopy(history), source, checked_at)
@@ -555,6 +558,7 @@ def _refresh_locked(data_dir, site_dir, source, uf_source, clock):
         documents.update({'history.json': history, 'status.json': status})
     except (ValueError, OSError) as exc:
         outcomes['national'] = 'failed'
+        kinds['national'] = _failure_kind(exc)
         errors.append(str(exc))
         diagnostics.append(_source_diagnostic('national', exc))
     try:
@@ -580,6 +584,7 @@ def _refresh_locked(data_dir, site_dir, source, uf_source, clock):
         if isinstance(exc, _StaleRefresh):
             raise
         outcomes['uf'] = 'blocked' if isinstance(exc, UFBlocked) else 'failed'
+        kinds['uf'] = _failure_kind(exc)
         errors.append(str(exc))
         diagnostics.append(_source_diagnostic('uf', exc))
     if all(value in ('failed', 'blocked') for value in outcomes.values()):
