@@ -13,6 +13,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
+import ssl
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
@@ -41,6 +43,60 @@ OFFICE = "{urn:oasis:names:tc:opendocument:xmlns:office:1.0}"
 TEXT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
 
 
+def _retry_delays():
+    raw = os.environ.get('PERITO_RETRY_DELAYS')
+    if raw is None:
+        return (15, 60, 120)
+    parts = raw.split(',')
+    if len(parts) != 3 or not all(p.isascii() and p.isdigit() for p in parts):
+        raise ValueError('PERITO_RETRY_DELAYS must be three comma-separated integers >= 0')
+    return tuple(int(p) for p in parts)
+
+
+# Seconds waited after each failed attempt; attempts = len(RETRY_DELAYS) + 1.
+RETRY_DELAYS = _retry_delays()
+
+
+def _failure_kind(exc):
+    """Closed-vocabulary failure kind; walks the exception chain, never uses messages."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, HTTPError):
+            return f'http_{int(exc.code)}'
+        if isinstance(exc, ssl.SSLError):
+            return 'tls'
+        if isinstance(exc, socket.gaierror):
+            return 'dns'
+        if isinstance(exc, (TimeoutError, socket.timeout)):
+            return 'timeout'
+        if isinstance(exc, ConnectionRefusedError):
+            return 'refused'
+        if isinstance(exc, (ConnectionResetError, ConnectionAbortedError)):
+            return 'reset'
+        if isinstance(exc, (PermissionError, FileNotFoundError, IsADirectoryError, NotADirectoryError)):
+            return 'invalid'  # local filesystem error, not a network failure
+        if isinstance(exc, (URLError, ConnectionError, IncompleteRead)) or type(exc) is OSError:
+            reason = getattr(exc, 'reason', None)
+            if isinstance(reason, BaseException):
+                inner = _failure_kind(reason)
+                if inner != 'invalid':
+                    return inner
+            return 'network'
+        exc = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+    return 'invalid'
+
+
+_UF_CLOSED_ERRORS = (UFRuntimeError, UFBlocked, UFInvalidExport, UFSourceDenied)
+
+
+def _feed_kind(feed, exc):
+    """Kind exported and shown for a feed failure; closed UF error types are always invalid."""
+    if feed != 'national' and isinstance(exc, _UF_CLOSED_ERRORS):
+        return 'invalid'
+    return _failure_kind(exc)
+
+
 class _SourceFailure(ValueError):
     """Detailed API failure with a separate, fixed-vocabulary operator message."""
     def __init__(self, errors, diagnostics):
@@ -53,6 +109,7 @@ def _source_diagnostic(feed, error):
     # process output, URLs or runtime/control/profile paths into operator logs.
     if feed == 'national':
         code, action = 'source_unavailable_or_invalid', 'check official archive availability and ODS format'
+        code += f' (kind={_failure_kind(error)})'
     elif isinstance(error, UFSourceDenied):
         code, action = 'source_denied', 'check public anonymous access; stop rather than bypass or retry denial'
     elif isinstance(error, UFBlocked):
@@ -65,6 +122,10 @@ def _source_diagnostic(feed, error):
         code, action = 'invalid_export', 'check workbook format, population, period and same-run download evidence'
     else:
         code, action = 'collection_failed', 'check anonymous frontend availability and collector compatibility'
+    if feed != 'national':
+        kind = _feed_kind(feed, error)
+        if kind != 'invalid':
+            code += f' (kind={kind})'
     return f'{feed}: {code}; {action}; failed feed data/check unchanged (unavailable on first absence)'
 
 
@@ -88,15 +149,15 @@ class _OfficialArchive:
 
 
 def _request(fetch, url):
-    """Bound each download to three attempts; validation failures are not retried."""
-    for attempt in range(1, 4):
+    """Retry transient failures with long backoff; validation failures are not retried."""
+    for attempt, delay in enumerate((*RETRY_DELAYS, None), 1):
         try:
             return fetch()
         except (HTTPError, URLError, TimeoutError, ConnectionError, IncompleteRead) as exc:
             transient = not isinstance(exc, HTTPError) or exc.code == 429 or 500 <= exc.code < 600
-            if not transient or attempt == 3:
+            if not transient or delay is None:
                 raise ValueError(f"Source request failed for {url} after {attempt} attempt(s): {exc}") from exc
-            time.sleep(0.1 * attempt)
+            time.sleep(delay)
         except UnicodeError as exc:
             raise ValueError(f"Invalid source index encoding for {url}: {exc}") from exc
 
@@ -341,14 +402,15 @@ def _output_lock(target):
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def refresh_and_build(data_dir, site_dir, *, source=None, uf_source=None, clock=None):
+def refresh_and_build(data_dir, site_dir, *, source=None, uf_source=None, clock=None, report=None):
     """Reconcile official responses, save aggregate history, build a static site.
 
     source, uf_source and clock substitute independent external boundaries.
     Supplying a national source never disables the UF collector. Production
     callers normally supply only the two output directories. Returns per-feed
     updated/unchanged/failed/blocked and complete/partial publication outcomes.
-    POSIX advisory locks refuse overlapping writers sharing either output path.
+    If report is a dict it receives 'outcomes' and 'kinds' (feed -> closed failure
+    kind), even when every feed failed. POSIX advisory locks refuse overlapping writers sharing either output path.
     """
     data_dir, site_dir = Path(data_dir).resolve(), Path(site_dir).resolve()
     if data_dir == site_dir or data_dir in site_dir.parents or site_dir in data_dir.parents:
@@ -361,7 +423,7 @@ def refresh_and_build(data_dir, site_dir, *, source=None, uf_source=None, clock=
             stack.enter_context(_output_lock(target))
         return _refresh_locked(data_dir, site_dir,
                                source if source is not None else _OfficialArchive(),
-                               uf_source if uf_source is not None else OfficialUF(), clock)
+                               uf_source if uf_source is not None else OfficialUF(), clock, report)
 
 
 def _output_state(target):
@@ -480,7 +542,7 @@ def _national_candidate(history, source, checked_at):
     return history, {"schema_version": 1, "last_successful_check": checked_at}
 
 
-def _refresh_locked(data_dir, site_dir, source, uf_source, clock):
+def _refresh_locked(data_dir, site_dir, source, uf_source, clock, report=None):
     from copy import deepcopy
     before = (_output_state(data_dir), _output_state(site_dir))
     now = clock() if clock is not None else datetime.now(timezone.utc)
@@ -497,7 +559,9 @@ def _refresh_locked(data_dir, site_dir, source, uf_source, clock):
     if data_dir.exists() and any(p.name not in allowed or not p.is_file() or p.is_symlink() for p in data_dir.iterdir()):
         raise ValueError('Unknown saved data files; nothing published')
     status = json.loads((data_dir / 'status.json').read_text()) if successful_check else None
-    outcomes, errors, diagnostics = {}, [], []
+    outcomes, errors, diagnostics, kinds = {}, [], [], {}
+    if report is not None:
+        report['outcomes'], report['kinds'] = outcomes, kinds
     documents = {}
     try:
         candidate_history, candidate_status = _national_candidate(deepcopy(history), source, checked_at)
@@ -506,6 +570,7 @@ def _refresh_locked(data_dir, site_dir, source, uf_source, clock):
         documents.update({'history.json': history, 'status.json': status})
     except (ValueError, OSError) as exc:
         outcomes['national'] = 'failed'
+        kinds['national'] = _feed_kind('national', exc)
         errors.append(str(exc))
         diagnostics.append(_source_diagnostic('national', exc))
     try:
@@ -531,6 +596,7 @@ def _refresh_locked(data_dir, site_dir, source, uf_source, clock):
         if isinstance(exc, _StaleRefresh):
             raise
         outcomes['uf'] = 'blocked' if isinstance(exc, UFBlocked) else 'failed'
+        kinds['uf'] = _feed_kind('uf', exc)
         errors.append(str(exc))
         diagnostics.append(_source_diagnostic('uf', exc))
     if all(value in ('failed', 'blocked') for value in outcomes.values()):

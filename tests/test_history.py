@@ -6,16 +6,22 @@ from http.client import IncompleteRead
 from io import BytesIO
 import json
 from pathlib import Path
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 from perito_dashboard import refresh_and_build
+from perito_dashboard._refresh import _failure_kind, _feed_kind, _source_diagnostic
+from perito_dashboard._collector import UFBlocked
+from perito_dashboard.runtime import UFRuntimeError
 from tests.sources import (
     ARCHIVE_URL, CHECK_TIME, ControlledArchive, OFFICE, SEPTEMBER_URL, ScriptedArchive, TABLE, UnavailableUF,
     TEXT, directory_index, monthly_resource, national_resources, pf_classes, set_cell, variant,
@@ -277,7 +283,8 @@ class HistoryTests(unittest.TestCase):
                     HTTPError(SEPTEMBER_URL, 429, "rate limited", {}, None)]
         for key in ("archive", "2026", SEPTEMBER_URL):
             for failure in failures:
-                with self.subTest(boundary=key, failure=repr(failure)):
+                with self.subTest(boundary=key, failure=repr(failure)), \
+                        patch('perito_dashboard._refresh.time.sleep'):
                     self.refresh(ScriptedArchive({key: [failure, failure]}),
                                  CHECK_TIME + timedelta(days=1))
                     self.assertEqual((self.data / "history.json").read_bytes(), before)
@@ -291,16 +298,20 @@ class HistoryTests(unittest.TestCase):
         for key, label in (("archive", ARCHIVE_URL), ("2026", ARCHIVE_URL + "2026/"),
                            (SEPTEMBER_URL, SEPTEMBER_URL)):
             with self.subTest(boundary=key):
-                source = ScriptedArchive({key: [TimeoutError("timed out")] * 3})
-                with self.assertRaisesRegex(ValueError, "after 3 attempt") as error:
+                source = ScriptedArchive({key: [TimeoutError("timed out")] * 4})
+                with patch('perito_dashboard._refresh.time.sleep') as sleep, \
+                        self.assertRaisesRegex(ValueError, "after 4 attempt") as error:
                     self.refresh(source, CHECK_TIME + timedelta(days=1))
+                self.assertEqual([c.args[0] for c in sleep.call_args_list[-3:]], [15, 60, 120])
                 self.assertIn(label, str(error.exception))
                 self.assertEqual(self.output_bytes(), before)
         source = ScriptedArchive({SEPTEMBER_URL: [
             HTTPError(SEPTEMBER_URL, 404, "missing", {}, None),
         ]})
-        with self.assertRaisesRegex(ValueError, "after 1 attempt.*404"):
+        with patch('perito_dashboard._refresh.time.sleep') as sleep, \
+                self.assertRaisesRegex(ValueError, "after 1 attempt.*404"):
             self.refresh(source, CHECK_TIME + timedelta(days=1))
+        sleep.assert_not_called()
         self.assertEqual(self.output_bytes(), before)
         good_url, good = monthly_resource("2026-10")
         partial_url, partial = monthly_resource("2026-11")
@@ -308,6 +319,62 @@ class HistoryTests(unittest.TestCase):
             self.refresh(ControlledArchive({good_url: good, partial_url: partial[:100]}),
                          CHECK_TIME + timedelta(days=1))
         self.assertEqual(self.output_bytes(), before)
+
+    def test_failure_kind_classifies_without_untrusted_text(self):
+        wrapped = ValueError("Source request failed for https://secret.example")
+        wrapped.__cause__ = URLError(ConnectionRefusedError())
+        cases = [
+            (wrapped, "refused"),
+            (URLError(TimeoutError()), "timeout"),
+            (TimeoutError(), "timeout"),
+            (URLError(socket.gaierror()), "dns"),
+            (URLError(ssl.SSLCertVerificationError()), "tls"),
+            (HTTPError(SEPTEMBER_URL, 503, "unavailable", {}, None), "http_503"),
+            (ConnectionResetError(), "reset"),
+            (ValueError("Invalid spreadsheet structure"), "invalid"),
+        ]
+        for exc, kind in cases:
+            with self.subTest(kind=kind):
+                self.assertEqual(_failure_kind(exc), kind)
+
+    def test_failure_kind_separates_network_from_local_errors(self):
+        for exc, kind in [(OSError(), "network"), (URLError("str"), "network"),
+                          (PermissionError(), "invalid"), (FileNotFoundError(), "invalid"),
+                          (IsADirectoryError(), "invalid"), (NotADirectoryError(), "invalid")]:
+            with self.subTest(exc=type(exc).__name__):
+                self.assertEqual(_failure_kind(exc), kind)
+
+    def test_failure_kind_follows_implicit_context(self):
+        try:
+            try:
+                raise TimeoutError()
+            except TimeoutError:
+                raise ValueError("while handling")
+        except ValueError as exc:
+            self.assertEqual(_failure_kind(exc), "timeout")
+
+    def test_feed_kind_is_invalid_for_closed_uf_errors(self):
+        try:
+            raise UFRuntimeError("s") from PermissionError()
+        except UFRuntimeError as exc:
+            self.assertEqual(_feed_kind("uf", exc), "invalid")
+        self.assertEqual(_feed_kind("uf", UFBlocked("b")), "invalid")
+        self.assertEqual(_feed_kind("uf", TimeoutError()), "timeout")
+        self.assertEqual(_feed_kind("national", TimeoutError()), "timeout")
+
+    def test_uf_diagnostic_tags_kind_only_for_network_failures(self):
+        try:
+            raise UFRuntimeError("setup") from PermissionError("local install path")
+        except UFRuntimeError as setup:
+            self.assertNotIn("kind=", _source_diagnostic("uf", setup))
+        self.assertIn("(kind=timeout)", _source_diagnostic("uf", TimeoutError()))
+        try:
+            try:
+                raise PermissionError("x")
+            except OSError:
+                raise ValueError("y") from None
+        except ValueError as hidden:
+            self.assertEqual(_failure_kind(hidden), "invalid")
 
     def test_concurrent_refresh_is_refused_without_overwriting_the_inflight_run(self):
         self.refresh()

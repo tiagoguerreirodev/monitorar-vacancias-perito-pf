@@ -42,11 +42,11 @@ class WorkflowTests(unittest.TestCase):
         config = workflow("pages.yml")
         self.assertEqual(config["on"], {
             "schedule": [{"cron": "0 9 28 * *", "timezone": "America/Sao_Paulo"}],
-            "workflow_dispatch": {},
+            "workflow_dispatch": {"inputs": {"attempt": {"type": "number", "default": 1, "required": False}}},
         })
         self.assertEqual(config["permissions"], {"contents": "read"})
         self.assertEqual(config["concurrency"], {"group": "pages-main", "cancel-in-progress": False})
-        self.assertEqual(set(config["jobs"]), {"refresh", "deploy"})
+        self.assertEqual(set(config["jobs"]), {"refresh", "deploy", "followup"})
         refresh, deploy = (config["jobs"][name] for name in ("refresh", "deploy"))
         guard = ("${{ github.repository == 'tiagoguerreirodev/monitorar-vacancias-perito-pf' "
                  "&& github.ref == 'refs/heads/main' && (github.event_name == 'schedule' "
@@ -69,7 +69,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(steps[1]['run'], 'bash .github/scripts/setup-python.sh')
         commands = [step["run"] for step in steps if "run" in step]
         self.assertEqual(commands[:3], ['bash .github/scripts/setup-python.sh', "python3 -m unittest discover -v",
-                                        "python3 -m perito_dashboard --data-dir data --site-dir site"])
+                                        'python3 -m perito_dashboard --data-dir data --site-dir site --github-output "$GITHUB_OUTPUT"'])
+        self.assertEqual(steps[3]["id"], "collect")
+        for name in ("national", "uf", "publication", "national_kind", "uf_kind"):
+            self.assertEqual(refresh["outputs"][name], "${{ steps.collect.outputs.%s }}" % name)
         upload = steps[-1]
         self.assertEqual(upload["uses"], "actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9")
         self.assertEqual(upload["with"]["path"], "site")
@@ -80,10 +83,37 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(refresh["outputs"]["artifact_name"], upload["with"]["name"])
         self.assertEqual(publish["with"]["artifact_name"], "${{ needs.refresh.outputs.artifact_name }}")
         # Every downstream step must retain Actions' default success-only gate.
-        for job in (refresh, deploy):
+        for job in (refresh, deploy, config["jobs"]["followup"]):
             for step in job["steps"]:
                 self.assertNotIn("if", step)
                 self.assertNotIn("continue-on-error", step)
+
+    def test_followup_is_always_run_least_privilege_and_bounded(self):
+        followup = workflow("pages.yml")["jobs"]["followup"]
+        self.assertEqual(followup["needs"], ["refresh", "deploy"])
+        self.assertTrue(followup["if"].startswith(
+            "${{ !cancelled() && github.repository == 'tiagoguerreirodev/monitorar-vacancias-perito-pf' "
+            "&& github.ref == 'refs/heads/main'"))
+        self.assertIn("(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')",
+                      followup["if"])
+        self.assertEqual(followup["permissions"], {"contents": "read", "actions": "write", "issues": "write"})
+        self.assertEqual(followup["runs-on"], "ubuntu-24.04")
+        self.assertLessEqual(followup["timeout-minutes"], 5)
+        self.assertEqual(followup["steps"][0]["uses"], "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1")
+        self.assertIs(followup["steps"][0]["with"]["persist-credentials"], False)
+        runs = [step for step in followup["steps"] if "run" in step]
+        self.assertEqual([step["run"] for step in runs], ["bash .github/scripts/followup.sh"])
+        expected = {
+            "ATTEMPT": "${{ inputs.attempt || 1 }}",
+            "REFRESH_RESULT": "${{ needs.refresh.result }}",
+            "PUBLICATION": "${{ needs.refresh.outputs.publication }}",
+            "NATIONAL_KIND": "${{ needs.refresh.outputs.national_kind }}",
+            "UF_KIND": "${{ needs.refresh.outputs.uf_kind }}",
+            "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+            "MAX_ATTEMPTS": "3",
+        }
+        for key, value in expected.items():
+            self.assertEqual(runs[0]["env"].get(key), value)
 
     def test_manual_qualification_is_trusted_main_read_only_and_uses_production_runtime(self):
         config = workflow('qualify-uf.yml')
@@ -299,6 +329,94 @@ class GitPersistenceTests(unittest.TestCase):
         self.assertEqual(self.git(self.repo, "config", "--local", "--get-regexp",
                                   "user\\.").stdout.strip(),
                          "user.name Test Maintainer\nuser.email test@example.invalid")
+
+
+class FollowupScriptTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.bin = root / "bin"
+        self.bin.mkdir()
+        self.log = root / "gh.log"
+        self.body = root / "body.txt"
+        gh = self.bin / "gh"
+        gh.write_text(
+            "#!/bin/bash\n"
+            "a=\"$*\"; printf '%s\\n' \"${a//$'\\n'/ }\" >> \"$GH_LOG\"\n"
+            "if [[ \"$1 $2\" == 'issue list' ]]; then\n"
+            "  [[ \"$a\" == *'--state open'* && \"$a\" == *'--json number,title'* ]] || exit 9\n"
+            "  [[ \"$a\" == *'.title==\"Coleta automática falhou\"'* ]] || exit 9\n"
+            "  printf '%s\\n' \"$FAKE_ISSUE\" | while IFS='|' read -r n t; do\n"
+            "    [[ \"$t\" == 'Coleta automática falhou' ]] && { printf '%s' \"$n\"; break; }\n"
+            "  done\n"
+            "fi\n"
+            "while (( $# )); do if [[ $1 == --body ]]; then printf '%s' \"$2\" > \"$GH_BODY\"; fi; shift; done\n")
+        gh.chmod(0o755)
+
+    def run_followup(self, issue="", **env):
+        base = {"ATTEMPT": "1", "MAX_ATTEMPTS": "3", "REFRESH_RESULT": "success", "PUBLICATION": "complete",
+                "NATIONAL_KIND": "", "UF_KIND": "", "GH_TOKEN": "t",
+                "GITHUB_SERVER_URL": "https://github.example", "GITHUB_REPOSITORY": "o/r",
+                "GITHUB_RUN_ID": "99", "GH_LOG": str(self.log), "GH_BODY": str(self.body),
+                "FAKE_ISSUE": issue, "PATH": f"{self.bin}:{os.environ['PATH']}"}
+        base.update(env)
+        result = subprocess.run(["bash", str(ROOT / ".github/scripts/followup.sh")], env=base,
+                                capture_output=True, text=True, cwd=self.tmp.name)
+        calls = self.log.read_text().splitlines() if self.log.exists() else []
+        return result, [c for c in calls if not c.startswith("issue list")]
+
+    def test_attempt_defaults_to_one_for_schedule(self):
+        result, calls = self.run_followup(PUBLICATION="partial")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["workflow run pages.yml --ref main -f attempt=2"])
+
+    def test_followup_redispatches_when_refresh_job_failed(self):
+        result, calls = self.run_followup(REFRESH_RESULT="failure", PUBLICATION="", ATTEMPT="2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["workflow run pages.yml --ref main -f attempt=3"])
+
+    def test_followup_stops_after_third_attempt_and_reports(self):
+        result, calls = self.run_followup(ATTEMPT="3", PUBLICATION="partial", NATIONAL_KIND="refused")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0].startswith("issue create --title Coleta automática falhou --label needs-triage"), calls)
+        body = self.body.read_text()
+        self.assertIn("national: refused", body)
+        self.assertIn("https://github.example/o/r/actions/runs/99", body)
+
+    def test_followup_comments_existing_issue_instead_of_duplicating(self):
+        result, calls = self.run_followup(issue="12|Coleta automática falhou", ATTEMPT="3", PUBLICATION="partial", UF_KIND="timeout")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0].startswith("issue comment 12"), calls)
+        self.assertIn("uf: timeout", self.body.read_text())
+
+    def test_followup_closes_issue_after_complete_success(self):
+        result, calls = self.run_followup(issue="12|Coleta automática falhou")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[0].startswith("issue comment 12"), calls)
+        self.assertEqual(calls[1], "issue close 12")
+        self.assertFalse(any(c.startswith("workflow run") for c in calls))
+
+    def test_followup_rejects_non_numeric_attempt(self):
+        result, calls = self.run_followup(ATTEMPT="x", PUBLICATION="partial")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [])
+        self.assertFalse(self.log.exists())
+
+    def test_followup_retries_when_refresh_job_was_cancelled_alone(self):
+        result, calls = self.run_followup(REFRESH_RESULT="cancelled", PUBLICATION="", ATTEMPT="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["workflow run pages.yml --ref main -f attempt=2"])
+
+    def test_followup_ignores_open_issue_with_a_different_title(self):
+        result, calls = self.run_followup(issue="7|Coleta automática falhou antes\n8|Outra coisa",
+                                          ATTEMPT="3", PUBLICATION="partial")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0].startswith("issue create --title Coleta automática falhou"), calls)
 
 
 if __name__ == "__main__":

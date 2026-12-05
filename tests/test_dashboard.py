@@ -10,6 +10,7 @@ from pathlib import Path
 import tempfile
 from threading import Thread
 import unittest
+from unittest.mock import patch
 from urllib.parse import urljoin, urlsplit
 from urllib.request import urlopen
 
@@ -485,13 +486,13 @@ class DashboardTests(unittest.TestCase):
         corrected = monthly_resource("2026-09", 1109, 86)
         resources = {**accepted, SEPTEMBER_URL: corrected, october_url: october}
         scenarios = (
-            (ScriptedArchive({october_url: [TimeoutError("controlled outage")] * 3}, resources),
-             "after 3 attempt"),
+            (ScriptedArchive({october_url: [TimeoutError("controlled outage")] * 4}, resources),
+             "after 4 attempt"),
             (ControlledArchive({**resources, october_url: b"truncated ODS"}),
              "Invalid spreadsheet"),
         )
         for source, diagnostic in scenarios:
-            with self.subTest(diagnostic=diagnostic):
+            with self.subTest(diagnostic=diagnostic), patch('perito_dashboard._refresh.time.sleep'):
                 # September is valid but changed: no partial correction may leak out
                 # when a subsequent resource fails download or validation.
                 with self.assertRaisesRegex(ValueError, diagnostic) as failure:
