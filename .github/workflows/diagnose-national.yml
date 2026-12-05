@@ -1,0 +1,75 @@
+{
+  "name": "Diagnose national archive access per runner cloud (temporary, no publication)",
+  "on": {
+    "pull_request": {
+      "branches": [
+        "main"
+      ],
+      "paths": [
+        ".github/workflows/diagnose-national.yml",
+        ".github/scripts/diagnose-national.py",
+        ".github/scripts/diagnose-pages-repro.py"
+      ]
+    }
+  },
+  "permissions": {
+    "contents": "read"
+  },
+  "jobs": {
+    "diagnose": {
+      "if": "${{ github.event.pull_request.head.repo.full_name == github.repository }}",
+      "strategy": {
+        "fail-fast": false,
+        "matrix": {
+          "probe": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ]
+        }
+      },
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 20,
+      "steps": [
+        {
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "persist-credentials": false
+          }
+        },
+        {
+          "name": "Runner identity",
+          "run": "grep -hE 'Region|Cloud|ImageVersion' /home/runner/.runner* /etc/*image* 2>/dev/null | head; echo \"egress=$(curl -sS --max-time 15 https://api.ipify.org) country=$(curl -sS --max-time 15 https://ipinfo.io/country)\"; echo \"org=$(curl -sS --max-time 15 https://ipinfo.io/org)\"; cat /etc/resolv.conf | grep -v '^#'; ip -6 route | head -3 || true"
+        },
+        {
+          "name": "curl probes",
+          "run": "for u in 'https://repositorio.dados.gov.br/segrt/cargos%20vagos%20e%20vacancia/' 'https://repositorio.dados.gov.br/segrt/cargos%20vagos%20e%20vacancia/2026/CargosVagosVacancias_202610.ods' 'https://pep.paineis.gov.br/extensions/pep/index.html'; do for a in 1 2; do curl -sS -o /dev/null --max-time 60 -w \"curl $a %{http_code} ip=%{remote_ip} connect=%{time_connect} tls=%{time_appconnect} total=%{time_total} $u\\n\" \"$u\" || echo \"curl $a FAIL exit=$? $u\"; done; done"
+        },
+        {
+          "name": "Install checksum-verified Python (same as Pages)",
+          "run": "bash .github/scripts/setup-python.sh"
+        },
+        {
+          "name": "urllib probes (pinned Python)",
+          "run": "python3 .github/scripts/diagnose-national.py 2>&1 | grep -v 'full national' | grep -E '^(python|urllib)'"
+        },
+        {
+          "name": "Validate before refreshing (same as Pages)",
+          "run": "python3 -m unittest discover 2>&1 | tail -3"
+        },
+        {
+          "name": "Exact Pages refresh on data copy",
+          "env": {
+            "PERITO_RUNTIME_ROOT": "${{ runner.temp }}/perito-uf-runtime"
+          },
+          "run": "python3 .github/scripts/diagnose-pages-repro.py"
+        }
+      ]
+    }
+  }
+}
