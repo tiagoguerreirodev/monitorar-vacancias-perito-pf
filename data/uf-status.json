@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "last_successful_check": "2026-12-04T22:04:01.982874Z",
+  "last_successful_check": "2026-12-05T04:35:14.222313Z",
   "last_export": {
     "reference_month": "2026-09",
     "rows": [
@@ -885,8 +885,8 @@
       "url": "https://pep.paineis.gov.br/extensions/pep/index.html",
       "app_id": "aec332a1-406b-4fec-a776-b1ed66735961",
       "table": "Dwnkq",
-      "retrieved_at": "2026-12-04T22:03:56.822Z",
-      "download_guid": "f5520f98-955a-48e2-9af1-863e681fe16f",
+      "retrieved_at": "2026-12-05T04:35:12.124Z",
+      "download_guid": "639abed5-80d6-4ffe-8486-dfb3e6697a12",
       "own_source_total": 1108,
       "filters": {
         "Seção": [
@@ -931,8 +931,8 @@
         "cookie_count_before_navigation": 0,
         "websocket_status": 101
       },
-      "evidence_sha256": "737188a210fb1cb44c6c3efe0868c9c147e014c89a857b756c1adfe4a00d51d6",
-      "sha256": "3259964b18e56b2f0bfb0e175e193d64f1b9533a18001aefe6a262700dee374e"
+      "evidence_sha256": "501243c63d281b734cc82dc7ae5e5b0e8b8a5b1f3a8e1552b3637af8fcb48ca1",
+      "sha256": "7474fc58c4c6209f4383878f48a86ed2dcf65229992b8ab9c9598393332adea9"
     }
   }
 }
