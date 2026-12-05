@@ -13,6 +13,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
+import ssl
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
@@ -41,6 +43,48 @@ OFFICE = "{urn:oasis:names:tc:opendocument:xmlns:office:1.0}"
 TEXT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
 
 
+def _retry_delays():
+    raw = os.environ.get('PERITO_RETRY_DELAYS')
+    if raw is None:
+        return (15, 60, 120)
+    parts = raw.split(',')
+    if len(parts) != 3 or not all(p.isascii() and p.isdigit() for p in parts):
+        raise ValueError('PERITO_RETRY_DELAYS must be three comma-separated integers >= 0')
+    return tuple(int(p) for p in parts)
+
+
+# Seconds waited after each failed attempt; attempts = len(RETRY_DELAYS) + 1.
+RETRY_DELAYS = _retry_delays()
+
+
+def _failure_kind(exc):
+    """Closed-vocabulary failure kind; walks the exception chain, never uses messages."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, HTTPError):
+            return f'http_{int(exc.code)}'
+        if isinstance(exc, ssl.SSLError):
+            return 'tls'
+        if isinstance(exc, socket.gaierror):
+            return 'dns'
+        if isinstance(exc, (TimeoutError, socket.timeout)):
+            return 'timeout'
+        if isinstance(exc, ConnectionRefusedError):
+            return 'refused'
+        if isinstance(exc, (ConnectionResetError, ConnectionAbortedError)):
+            return 'reset'
+        if isinstance(exc, (URLError, OSError)):
+            reason = getattr(exc, 'reason', None)
+            if isinstance(reason, BaseException):
+                inner = _failure_kind(reason)
+                if inner != 'invalid':
+                    return inner
+            return 'network'
+        exc = exc.__cause__ or exc.__context__
+    return 'invalid'
+
+
 class _SourceFailure(ValueError):
     """Detailed API failure with a separate, fixed-vocabulary operator message."""
     def __init__(self, errors, diagnostics):
@@ -53,6 +97,7 @@ def _source_diagnostic(feed, error):
     # process output, URLs or runtime/control/profile paths into operator logs.
     if feed == 'national':
         code, action = 'source_unavailable_or_invalid', 'check official archive availability and ODS format'
+        code += f' (kind={_failure_kind(error)})'
     elif isinstance(error, UFSourceDenied):
         code, action = 'source_denied', 'check public anonymous access; stop rather than bypass or retry denial'
     elif isinstance(error, UFBlocked):
@@ -65,6 +110,10 @@ def _source_diagnostic(feed, error):
         code, action = 'invalid_export', 'check workbook format, population, period and same-run download evidence'
     else:
         code, action = 'collection_failed', 'check anonymous frontend availability and collector compatibility'
+    if feed != 'national':
+        kind = _failure_kind(error)
+        if kind != 'invalid':
+            code += f' (kind={kind})'
     return f'{feed}: {code}; {action}; failed feed data/check unchanged (unavailable on first absence)'
 
 
@@ -88,15 +137,15 @@ class _OfficialArchive:
 
 
 def _request(fetch, url):
-    """Bound each download to three attempts; validation failures are not retried."""
-    for attempt in range(1, 4):
+    """Retry transient failures with long backoff; validation failures are not retried."""
+    for attempt, delay in enumerate((*RETRY_DELAYS, None), 1):
         try:
             return fetch()
         except (HTTPError, URLError, TimeoutError, ConnectionError, IncompleteRead) as exc:
             transient = not isinstance(exc, HTTPError) or exc.code == 429 or 500 <= exc.code < 600
-            if not transient or attempt == 3:
+            if not transient or delay is None:
                 raise ValueError(f"Source request failed for {url} after {attempt} attempt(s): {exc}") from exc
-            time.sleep(0.1 * attempt)
+            time.sleep(delay)
         except UnicodeError as exc:
             raise ValueError(f"Invalid source index encoding for {url}: {exc}") from exc
 

@@ -38,7 +38,7 @@ with patch('urllib.request.urlopen', side_effect=response), patch('subprocess.Po
 '''
             result = subprocess.run([sys.executable, '-c', program, str(root / 'data'), str(root / 'site')],
                                     capture_output=True, text=True, timeout=15,
-                                    env={**os.environ, 'PERITO_RUNTIME_ROOT': '', 'PERITO_NODE': sys.executable,
+                                    env={**os.environ, 'PERITO_RETRY_DELAYS': '0,0,0', 'PERITO_RUNTIME_ROOT': '', 'PERITO_NODE': sys.executable,
                                          'PERITO_CHROME': sys.executable})
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('publication=partial', result.stdout)
@@ -68,12 +68,12 @@ with patch('urllib.request.urlopen', side_effect=TimeoutError('controlled archiv
 """
             result = subprocess.run([sys.executable, "-c", program, str(data), str(site)],
                                     capture_output=True, text=True,
-                                    env={**os.environ, 'PERITO_RUNTIME_ROOT': '', 'PERITO_NODE': sys.executable,
+                                    env={**os.environ, 'PERITO_RETRY_DELAYS': '0,0,0', 'PERITO_RUNTIME_ROOT': '', 'PERITO_NODE': sys.executable,
                                          'PERITO_CHROME': sys.executable})
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertEqual(result.stdout, "")
             self.assertIn("Refresh/build failed; no candidate published:", result.stderr)
-            self.assertIn('national: source_unavailable_or_invalid; check ', result.stderr)
+            self.assertIn('national: source_unavailable_or_invalid (kind=timeout); check ', result.stderr)
             self.assertIn('uf: runtime_setup; check ', result.stderr)
             self.assertNotIn(ARCHIVE_URL, result.stderr)
             self.assertNotIn('controlled archive outage', result.stderr)
